@@ -2,7 +2,11 @@ import { ByteBuffer } from './ByteBuffer.js'
 import { HexBuffer } from './HexBuffer.js'
 import { PublicKey } from './PublicKey.js'
 
-type SerializeFn = (buffer: ByteBuffer, data: any) => void
+export interface SerializeOptions {
+  legacy?: boolean
+}
+
+type SerializeFn = (buffer: ByteBuffer, data: any, options?: SerializeOptions) => void
 
 const Extensions: Record<string, number> = {
   comment_payout_beneficiaries: 0,
@@ -10,18 +14,19 @@ const Extensions: Record<string, number> = {
   recurrent_transfer_pair_id: 1
 }
 
-const NaiUint32 = (nai: string): number => {
-  switch (nai) {
-    case '@@000000021': // HIVE
-      return 3200000035 // ((99999999+2) << 5) | 3
-    case '@@000000013': // HBD
-      return 3200000003 // ((99999999+1) << 5) | 3
-    case '@@000000037': // VESTS
-      return 3200000070 // ((99999999+3) << 5) | 6
-    default:
-      throw new Error('Invalid NAI')
-  }
+const NaiInfo: Record<string, { uint32: number; symbol: string; precision: number }> = {
+  '@@000000021': { uint32: 3200000035, symbol: 'STEEM', precision: 3 }, // ((99999999+2) << 5) | 3
+  '@@000000013': { uint32: 3200000003, symbol: 'SBD', precision: 3 }, // ((99999999+1) << 5) | 3
+  '@@000000037': { uint32: 3200000070, symbol: 'VESTS', precision: 6 } // ((99999999+3) << 5) | 6
 }
+
+const getNaiInfo = (nai: string) => {
+  const info = NaiInfo[nai]
+  if (!info) throw new Error('Invalid NAI')
+  return info
+}
+
+const NaiUint32 = (nai: string): number => getNaiInfo(nai).uint32
 
 const VoidSerializer: () => never = () => {
   throw new Error('Void can not be serialized')
@@ -60,9 +65,9 @@ const BooleanSerializer: SerializeFn = (buffer, data: boolean) => {
 }
 
 const ExtensionSerializer = (itemSerializer: SerializeFn): SerializeFn => {
-  return (buffer, data) => {
+  return (buffer, data, options) => {
     buffer.writeVarint32(Extensions[data.type])
-    itemSerializer(buffer, data.value)
+    itemSerializer(buffer, data.value, options)
   }
 }
 
@@ -71,9 +76,20 @@ const ExtensionSerializer = (itemSerializer: SerializeFn): SerializeFn => {
  * @note This looses precision for amounts larger than 2^53-1/10^precision.
  *       Should not be a problem in real-word usage.
  */
-const AssetSerializer: SerializeFn = (buffer, data: { amount: string | bigint | number; nai: string }) => {
-  buffer.writeInt64(data.amount)
-  buffer.writeUint32(NaiUint32(data.nai))
+const AssetSerializer: SerializeFn = (buffer, data: { amount: string | bigint | number; nai: string }, options) => {
+  if (options?.legacy) {
+    const info = getNaiInfo(data.nai)
+    buffer.writeUint64(data.amount)
+    buffer.writeUint8(info.precision & 0xff)
+    const symbolBytes = new Uint8Array(7)
+    for (let i = 0; i < info.symbol.length && i < symbolBytes.length; i++) {
+      symbolBytes[i] = info.symbol.charCodeAt(i)
+    }
+    buffer.append(symbolBytes)
+  } else {
+    buffer.writeInt64(data.amount)
+    buffer.writeUint32(NaiUint32(data.nai))
+  }
 }
 
 const DateSerializer: SerializeFn = (buffer, data: string) => {
@@ -106,29 +122,29 @@ const BinarySerializer = (size: number | null = null): SerializeFn => {
 const VariableBinarySerializer: SerializeFn = BinarySerializer()
 
 const FlatMapSerializer = (keySerializer: SerializeFn, valueSerializer: SerializeFn): SerializeFn => {
-  return (buffer, data) => {
+  return (buffer, data, options) => {
     buffer.writeVarint32(data.length)
     for (const [key, value] of data) {
-      keySerializer(buffer, key)
-      valueSerializer(buffer, value)
+      keySerializer(buffer, key, options)
+      valueSerializer(buffer, value, options)
     }
   }
 }
 
 const ArraySerializer = (itemSerializer: SerializeFn): SerializeFn => {
-  return (buffer, data) => {
+  return (buffer, data, options) => {
     buffer.writeVarint32(data.length)
     for (const item of data) {
-      itemSerializer(buffer, item)
+      itemSerializer(buffer, item, options)
     }
   }
 }
 
 const ObjectSerializer = (keySerializers: [string, SerializeFn][]): SerializeFn => {
-  return (buffer, data) => {
+  return (buffer, data, options) => {
     for (const [key, serializer] of keySerializers) {
       try {
-        serializer(buffer, data[key])
+        serializer(buffer, data[key], options)
       } catch (error) {
         ;(error as Error).message = `${key}: ${(error as Error).message}`
         throw error
@@ -138,10 +154,10 @@ const ObjectSerializer = (keySerializers: [string, SerializeFn][]): SerializeFn 
 }
 
 const OptionalSerializer = (valueSerializer: SerializeFn): SerializeFn => {
-  return (buffer, data) => {
+  return (buffer, data, options) => {
     if (data !== undefined) {
       buffer.writeByte(1)
-      valueSerializer(buffer, data)
+      valueSerializer(buffer, data, options)
     } else {
       buffer.writeByte(0)
     }
@@ -181,9 +197,9 @@ const ChainPropertiesSerializer: SerializeFn = ObjectSerializer([
 
 const OperationDataSerializer = (operationId: number, definitions: [string, SerializeFn][]): SerializeFn => {
   const objectSerializer = ObjectSerializer(definitions)
-  return (buffer, data) => {
+  return (buffer, data, options) => {
     buffer.writeVarint32(operationId)
-    objectSerializer(buffer, data)
+    objectSerializer(buffer, data, options)
   }
 }
 
@@ -559,13 +575,13 @@ OperationSerializers.recurrent_transfer_operation = OperationDataSerializer(49, 
   ['extensions', ArraySerializer(ExtensionSerializer(ObjectSerializer([['pair_id', UInt8Serializer]])))]
 ])
 
-const OperationSerializer: SerializeFn = (buffer, operation: { type: string; value: any }) => {
+const OperationSerializer: SerializeFn = (buffer, operation: { type: string; value: any }, options) => {
   const serializer = OperationSerializers[operation.type]
   if (!serializer) {
     throw new Error(`No serializer for operation: ${operation.type}`)
   }
   try {
-    serializer(buffer, operation.value)
+    serializer(buffer, operation.value, options)
   } catch (error) {
     ;(error as Error).message = `${operation.type}: ${(error as Error).message}`
     throw error

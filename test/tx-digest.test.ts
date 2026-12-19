@@ -262,4 +262,68 @@ describe('transactionDigest', () => {
       'beeab0de000000000000000000000000000000000000000000000000000000007f5cadf960114cca1e6901310a74656368636f646572780e74656368636f646572782e76736302000000000000002320bcbe003000050001010100'
     )
   })
+
+  it('should serialize assets using the legacy format when enabled', async () => {
+    const transfer = {
+      expiration: '2021-02-23T22:18:08',
+      ref_block_num: 51593753,
+      ref_block_prefix: 1842883823,
+      operations: [
+        {
+          type: 'transfer_operation',
+          value: {
+            from: 'engrave',
+            to: 'bgornicki',
+            amount: {
+              nai: '@@000000021',
+              amount: '1',
+              precision: 3
+            },
+            memo: 'Test Ledger Nano S'
+          }
+        }
+      ],
+      extensions: []
+    }
+    const expectedDigest = '9cb27ba4dc8e7c0d16adea345eeb2e8132ea3e9ac5dce45d18f932ea9165b3fd'
+
+    expect(
+      uint8ArrayToHex((await transactionDigest(transfer, MAINNET_CHAIN_ID, sha256, { legacy: true })).digest)
+    ).toBe(expectedDigest)
+  })
+
+  it('should serialize HBD and VESTS using the legacy format when enabled', async () => {
+    const claimReward = {
+      expiration: '2021-02-23T22:18:08',
+      ref_block_num: 51593753,
+      ref_block_prefix: 1842883823,
+      operations: [
+        {
+          type: 'claim_reward_balance_operation',
+          value: {
+            account: 'engrave',
+            reward_hive: {
+              nai: '@@000000021',
+              amount: '0',
+              precision: 3
+            },
+            reward_hbd: {
+              nai: '@@000000013',
+              amount: '0',
+              precision: 3
+            },
+            reward_vests: {
+              nai: '@@000000037',
+              amount: '4033759005',
+              precision: 6
+            }
+          }
+        }
+      ],
+      extensions: []
+    }
+
+    const result = await transactionDigest(claimReward, MAINNET_CHAIN_ID, sha256, { legacy: true })
+    expect(uint8ArrayToHex(result.digest)).toBe('7db95c379f5312e3ab062d173325f881a9f5a6d60f8dc97adb2d9c9715475203')
+  })
 })

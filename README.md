@@ -46,3 +46,9 @@ const recurrent_transfer = {
 const serialized = await transactionDigest(recurrent_transfer)
 console.log(serialized.txId) // 85db372428a47aba8aeb154df8650a900c612fa5
 ```
+
+Assets are serialized using the HF26 NAI format by default. To serialize them using the pre-HF26 format (amount, precision and symbol), pass `{ legacy: true }` as the fourth argument:
+
+```js
+const serialized = await transactionDigest(tx, undefined, undefined, { legacy: true })
+```
